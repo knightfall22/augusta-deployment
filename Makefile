@@ -1,6 +1,7 @@
 # Local deployment of Augusta on the kind cluster. Run from this directory:
 #
 #   make prereqs        # once per cluster: Gateway API CRDs Cilium needs
+#   make certs          # mTLS certificates for the workers and schedulers
 #   make worker-images  # build the five simulated worker images
 #   make kind-load      # load them into kind
 #   make deploy         # apply observability/k8s, then k8s
@@ -30,6 +31,23 @@ prereqs:
 	kubectl -n kube-system rollout restart deployment/cilium-operator
 	kubectl -n kube-system rollout status deployment/cilium-operator
 	kubectl wait --for=condition=Accepted gatewayclass/cilium --timeout=120s
+
+# Signs one certificate per side with the CA from `make gencert` (repo root) and
+# writes them where k8s/kustomization.yaml reads them. SERVER_NAME must match the
+# gateway's TLS listener and AUGUSTA_WORKER_TLS_SERVER_NAME.
+CA_DIR      ?= $(HOME)/.augusta
+SERVER_NAME ?= scheduler.augusta.internal
+CERT_OUT    := k8s/certs
+CFSSL_SIGN   = cfssl gencert -loglevel=3 -ca=$(CA_DIR)/ca.pem -ca-key=$(CA_DIR)/ca-key.pem \
+	-config=$(REPO_ROOT)/certs/ca-config.json
+
+.PHONY: certs
+certs:
+	@test -f $(CA_DIR)/ca-key.pem || { echo "No CA in $(CA_DIR): run 'make gencert' in the repo root first"; exit 1; }
+	mkdir -p $(CERT_OUT)
+	$(CFSSL_SIGN) -profile=server -hostname=$(SERVER_NAME) $(REPO_ROOT)/certs/server-csr.json | cfssljson -bare $(CERT_OUT)/scheduler
+	$(CFSSL_SIGN) -profile=client -hostname=augusta-worker $(REPO_ROOT)/certs/client-csr.json | cfssljson -bare $(CERT_OUT)/worker
+	cp $(CA_DIR)/ca.pem $(CERT_OUT)/ca.pem
 
 .PHONY: worker-images
 worker-images: $(addprefix worker-image-,$(WORKERS))

@@ -43,7 +43,7 @@ spec:
       port: 8080
       targetPort: http
 ---
-# Only the leader. The GRPCRoute sends worker streams here, and the HTTPRoute
+# Only the leader. The TLSRoute sends worker streams here, and the HTTPRoute
 # sends GET /leader here, so it answers 200 once a leader exists.
 apiVersion: v1
 kind: Service
@@ -60,8 +60,6 @@ spec:
     - name: grpc
       port: 50051
       targetPort: grpc
-      # Tells the gateway's Envoy to speak cleartext HTTP/2 (gRPC) to the pod.
-      appProtocol: kubernetes.io/h2c
     - name: http
       port: 8080
       targetPort: http
@@ -200,6 +198,10 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          volumeMounts:
+            - name: tls
+              mountPath: /certs
+              readOnly: true
       # The images name their user (USER nonroot:nonroot) instead of using a
       # number, which runAsNonRoot cannot verify, so set the IDs here. 65532 is
       # distroless's nonroot user.
@@ -214,6 +216,9 @@ spec:
           configMap:
             name: augusta-leader-labeler
             defaultMode: 0555
+        - name: tls
+          secret:
+            secretName: augusta-scheduler-tls
 ---
 # Keep at least two schedulers through voluntary disruptions (node drains).
 apiVersion: policy/v1

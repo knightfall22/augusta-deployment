@@ -2,10 +2,12 @@
 # listeners. Cilium exposes it as the LoadBalancer Service
 # cilium-gateway-augusta in this namespace.
 #
-#   :50051  gRPC  workers  -> GRPCRoute -> augusta-scheduler-leader (leader only)
+#   :50051  mTLS  workers  -> TLSRoute  -> augusta-scheduler-leader (leader only)
 #   :80     HTTP  clients  -> HTTPRoute -> augusta-scheduler (all three)
 #
-# Both listeners are plaintext; see deployment_guide.md for adding TLS.
+# :50051 is TLS passthrough: Envoy reads only the SNI to pick a route and
+# forwards the encrypted bytes, so workers and the scheduler do mTLS end to end
+# and the gateway holds no certificate. :80 is plaintext.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -14,14 +16,19 @@ metadata:
 spec:
   gatewayClassName: cilium
   listeners:
-    - name: grpc
-      protocol: HTTP
+    - name: grpc-tls
+      protocol: TLS
       port: 50051
+      # The SNI workers send (AUGUSTA_WORKER_TLS_SERVER_NAME). The scheduler's
+      # certificate must cover it too.
+      hostname: scheduler.augusta.internal
+      tls:
+        mode: Passthrough
       allowedRoutes:
         namespaces:
           from: Same
         kinds:
-          - kind: GRPCRoute
+          - kind: TLSRoute
     - name: http
       protocol: HTTP
       port: 80
@@ -32,19 +39,18 @@ spec:
           - kind: HTTPRoute
 ---
 apiVersion: gateway.networking.k8s.io/v1
-kind: GRPCRoute
+kind: TLSRoute
 metadata:
   name: augusta-workers
   namespace: augusta
 spec:
   parentRefs:
     - name: augusta
-      sectionName: grpc
+      sectionName: grpc-tls
+  hostnames:
+    - scheduler.augusta.internal
   rules:
-    - matches:
-        - method:
-            service: augusta.v1.SchedulerService
-      backendRefs:
+    - backendRefs:
         - name: augusta-scheduler-leader
           port: 50051
 ---

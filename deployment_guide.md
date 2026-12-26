@@ -12,7 +12,7 @@ cert-manager or with Cilium's own features.
  │ worker-quick   worker-steady         │   │   Gateway "augusta" (Cilium Envoy)                │
  │ worker-slow    worker-flaky          │   │   Service cilium-gateway-augusta (LB 172.18.255.x)│
  │ worker-batch                         │   │                                                   │
- │                                      │   │   :50051 GRPCRoute ──► svc augusta-scheduler-leader│
+ │                                      │   │   :50051 TLSRoute  ──► svc augusta-scheduler-leader│
  │  dial cilium-gateway-augusta         │──►│                        (only the pod labeled      │
  │       .augusta.svc:50051             │   │                         augusta.io/leader=true)   │
  └──────────────────────────────────────┘   │   :80    HTTPRoute ──► /tasks  svc augusta-scheduler│
@@ -53,7 +53,7 @@ MongoDB is not deployed here: the schedulers and KMS use the URIs you put in
 | `k8s/configs/mongo.env.example` | Template for `mongo.env` (gitignored): your Mongo URIs, which become the `augusta-mongo` Secret |
 | `k8s/scheduler/` | Scheduler StatefulSet, 3 Services, PDB, leader-labeler script + RBAC |
 | `k8s/kms/kms.yaml` | KMS Deployment + ClusterIP Service |
-| `k8s/gateway/gateway.yaml` | Gateway, GRPCRoute, HTTPRoute |
+| `k8s/gateway/gateway.yaml` | Gateway, TLSRoute, HTTPRoute |
 | `k8s/gateway/lb-ipam.yaml` | Cilium LB IP pool + L2 announcement for the gateway |
 | `k8s/policies/control-plane.yaml` | CiliumNetworkPolicies |
 | `k8s/workers/workers.yaml` | Five worker Deployments |
@@ -89,7 +89,7 @@ scheduler pod ──► leader-labeler sidecar polls GET 127.0.0.1:8080/leader e
                     200 → label augusta.io/leader=true
                     503 → label augusta.io/leader=false
 Service augusta-scheduler-leader selects augusta.io/leader=true
-GRPCRoute → augusta-scheduler-leader:50051
+TLSRoute → augusta-scheduler-leader:50051
 ```
 
 This is the pattern Vault and Patroni use: the active node labels itself, and a
@@ -378,9 +378,11 @@ In Grafana, active workers should dip to 0 and come back on the new leader's
 
 ## 6. TLS: cert-manager, and what Cilium offers instead
 
-The deployment runs gRPC in plaintext. The scheduler logs `WARNING:
-AUGUSTA_SCHEDULER_TLS_* not set`, and that's expected. This section explains
-the options. None of them is applied yet.
+Worker gRPC uses Augusta's own mTLS, passed through the gateway untouched
+(§6.4). The certificates come from `make -C deployment certs`, which signs them
+with the CA from `make gencert`. They last one year: run it again and redeploy
+to renew. cert-manager and Cilium's encryption, below, are options that aren't
+applied.
 
 ### 6.1 What Augusta's mTLS needs
 
@@ -551,10 +553,10 @@ The gateway sits between workers and schedulers, so it matters where TLS ends:
   This also removes the 15 s route-timeout question (§3.3), because it is plain
   TCP proxying.
 
-Passthrough fits Augusta best. The change to the gateway:
+Passthrough fits Augusta best, and is what `k8s/gateway/gateway.yaml` does:
 
 ```yaml
-# Gateway listener (replaces the plaintext grpc listener)
+# Gateway listener
 - name: grpc-tls
   protocol: TLS
   port: 50051
@@ -575,15 +577,15 @@ spec:
 Workers keep dialing `cilium-gateway-augusta.augusta.svc.cluster.local:50051`
 and set `AUGUSTA_WORKER_TLS_SERVER_NAME=scheduler.augusta.internal`. gRPC sends
 that as SNI, which matches the route, and checks it against the server cert's
-DNS names. Drop `appProtocol: kubernetes.io/h2c` from the leader Service's grpc
-port, since Envoy no longer speaks HTTP to it.
+DNS names. The leader Service's grpc port has no `appProtocol`, since Envoy
+doesn't speak HTTP to it.
 
 **My recommendation for this cluster:**
 
-1. Now: keep plaintext. Isolation comes from the network policies (§7).
+1. Now: mTLS with passthrough and certificates from `make certs`.
 2. Next, at no app cost: turn on WireGuard.
-3. When you want the app's own mTLS: cert-manager with the private CA above,
-   plus TLS passthrough. Fix cert reloading first, or schedule restarts.
+3. When you want automatic renewal: cert-manager with the private CA above,
+   writing the same Secrets. Fix cert reloading first, or schedule restarts.
 
 ## 7. Network policies (Cilium)
 

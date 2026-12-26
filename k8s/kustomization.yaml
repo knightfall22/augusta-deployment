@@ -54,3 +54,19 @@ secretGenerator:
     namespace: augusta
     envs:
       - configs/mongo.env
+  # mTLS between workers and schedulers. Create the files (gitignored) with
+  # `make certs` first, or kustomize fails with "no such file".
+  - name: augusta-scheduler-tls
+    namespace: augusta
+    type: kubernetes.io/tls
+    files:
+      - tls.crt=certs/scheduler.pem
+      - tls.key=certs/scheduler-key.pem
+      - ca.crt=certs/ca.pem
+  - name: augusta-worker-tls
+    namespace: augusta-workers
+    type: kubernetes.io/tls
+    files:
+      - tls.crt=certs/worker.pem
+      - tls.key=certs/worker-key.pem
+      - ca.crt=certs/ca.pem

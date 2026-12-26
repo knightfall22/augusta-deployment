@@ -1,0 +1,228 @@
+# Three scheduler replicas. All of them serve the task API, but only the one
+# holding the MongoDB lease dispatches tasks, so worker streams must reach that
+# one. The leader-labeler sidecar marks it with augusta.io/leader=true, and
+# augusta-scheduler-leader selects on that label.
+#
+# A StatefulSet rather than a Deployment so the pod names are stable: they
+# are the scheduler IDs written to the lease, so a restarted leader reclaims
+# its own lease straight away instead of waiting for it to expire.
+
+# Headless Service the StatefulSet needs for its pod DNS names.
+apiVersion: v1
+kind: Service
+metadata:
+  name: augusta-scheduler-headless
+  namespace: augusta
+  labels:
+    app.kubernetes.io/name: augusta-scheduler
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: augusta-scheduler
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: grpc
+      port: 50051
+      targetPort: grpc
+---
+# Task API on every scheduler: any node can accept tasks.
+apiVersion: v1
+kind: Service
+metadata:
+  name: augusta-scheduler
+  namespace: augusta
+  labels:
+    app.kubernetes.io/name: augusta-scheduler
+spec:
+  selector:
+    app.kubernetes.io/name: augusta-scheduler
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# Only the leader. The GRPCRoute sends worker streams here, and the HTTPRoute
+# sends GET /leader here, so it answers 200 once a leader exists.
+apiVersion: v1
+kind: Service
+metadata:
+  name: augusta-scheduler-leader
+  namespace: augusta
+  labels:
+    app.kubernetes.io/name: augusta-scheduler
+spec:
+  selector:
+    app.kubernetes.io/name: augusta-scheduler
+    augusta.io/leader: "true"
+  ports:
+    - name: grpc
+      port: 50051
+      targetPort: grpc
+      # Tells the gateway's Envoy to speak cleartext HTTP/2 (gRPC) to the pod.
+      appProtocol: kubernetes.io/h2c
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: augusta-scheduler
+  namespace: augusta
+  labels:
+    app.kubernetes.io/name: augusta-scheduler
+    app.kubernetes.io/part-of: augusta
+spec:
+  serviceName: augusta-scheduler-headless
+  replicas: 3
+  # Start all three at once: they elect a leader among themselves, so there is
+  # no reason to bring them up one by one.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: augusta-scheduler
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: augusta-scheduler
+        app.kubernetes.io/part-of: augusta
+        # Set by the leader-labeler sidecar; "false" until it reports.
+        augusta.io/leader: "false"
+    spec:
+      serviceAccountName: augusta-scheduler
+      # main sleeps 5s after shutting down; the elector releases the lease on exit.
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: augusta-scheduler
+      initContainers:
+        # Native sidecar (restartPolicy: Always): starts before the scheduler
+        # and runs for the pod's lifetime.
+        - name: leader-labeler
+          image: curlimages/curl:8.11.1
+          restartPolicy: Always
+          command: ["sh", "/scripts/leader-labeler.sh"]
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: INTERVAL
+              value: "2"
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+          volumeMounts:
+            - name: leader-labeler
+              mountPath: /scripts
+      containers:
+        - name: scheduler
+          image: ghcr.io/knightfall22/augusta-scheduler:sha-22b545a
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: grpc
+              containerPort: 50051
+          envFrom:
+            - configMapRef:
+                name: augusta-scheduler-config
+            - configMapRef:
+                name: augusta-otel
+          env:
+            - name: AUGUSTA_SCHEDULER_MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: augusta-mongo
+                  key: AUGUSTA_SCHEDULER_MONGO_URI
+            - name: AUGUSTA_SCHEDULER_KMS_MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: augusta-mongo
+                  key: AUGUSTA_SCHEDULER_KMS_MONGO_URI
+            # Downward API values, used below and as the lease candidate ID.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: AUGUSTA_SCHEDULER_ID
+              value: $(POD_NAME)
+            - name: OTEL_SERVICE_NAME
+              value: augusta-scheduler
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: >-
+                service.namespace=augusta,service.version=sha-d55a8a9,service.instance.id=$(POD_NAME),deployment.environment.name=kind,k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),k8s.node.name=$(NODE_NAME),k8s.statefulset.name=augusta-scheduler,k8s.container.name=scheduler
+          readinessProbe:
+            httpGet:
+              path: "/healthz"
+              port: http
+            periodSeconds: 5
+          # Liveness only checks that the process accepts connections: a
+          # MongoDB outage must not restart every scheduler at once.
+          livenessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      # The images name their user (USER nonroot:nonroot) instead of using a
+      # number, which runAsNonRoot cannot verify, so set the IDs here. 65532 is
+      # distroless's nonroot user.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: leader-labeler
+          configMap:
+            name: augusta-leader-labeler
+            defaultMode: 0555
+---
+# Keep at least two schedulers through voluntary disruptions (node drains).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: augusta-scheduler
+  namespace: augusta
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: augusta-scheduler

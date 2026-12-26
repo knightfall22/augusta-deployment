@@ -1,0 +1,16 @@
+# The control plane (schedulers, KMS, the gateway) and the workers
+# live in separate namespaces, both separate from observability. Workers reach
+# the schedulers only through the gateway; see policies/.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: augusta
+  labels:
+    app.kubernetes.io/part-of: augusta
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: augusta-workers
+  labels:
+    app.kubernetes.io/part-of: augusta

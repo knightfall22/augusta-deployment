@@ -1,0 +1,29 @@
+# Gives the gateway's LoadBalancer Service an IP from the kind Docker network
+# (172.18.0.0/16) and has Cilium answer ARP for it, so the host can reach it.
+# Both are cluster-scoped; serviceSelector limits them to this gateway.
+# In-cluster clients (the workers) use the Service's ClusterIP and don't need
+# either of these.
+apiVersion: cilium.io/v2
+kind: CiliumLoadBalancerIPPool
+metadata:
+  name: augusta-gateway
+spec:
+  blocks:
+    - start: 172.18.255.200
+      stop: 172.18.255.209
+  serviceSelector:
+    matchLabels:
+      io.cilium.gateway/owning-gateway: augusta
+---
+apiVersion: cilium.io/v2alpha1
+kind: CiliumL2AnnouncementPolicy
+metadata:
+  name: augusta-gateway
+spec:
+  serviceSelector:
+    matchLabels:
+      io.cilium.gateway/owning-gateway: augusta
+  interfaces:
+    - ^eth[0-9]+
+  loadBalancerIPs: true
+  externalIPs: false

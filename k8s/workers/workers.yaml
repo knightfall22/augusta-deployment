@@ -1,0 +1,494 @@
+# Five simulated workers, one Deployment per image (see deployment/Makefile).
+# The images share one program and differ in how long work takes and how often
+# it fails:
+#
+#   quick   50ms-300ms   2% failures
+#   steady  1s-3s        5%
+#   slow    5s-20s       5%   long tasks, exercises active-task heartbeats
+#   flaky   500ms-5s    30%   exercises retries and backoff
+#   batch   200ms-2s     5%   reports results in batches
+#
+# Workers dial the gateway (AUGUSTA_WORKER_SCHEDULER_ADDR in configs/worker.env),
+# which forwards the stream to the current leader.
+#
+# Generated from one template; keep the five in step when editing.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: augusta-worker-quick
+  namespace: augusta-workers
+  labels:
+    app.kubernetes.io/name: augusta-worker
+    app.kubernetes.io/part-of: augusta
+    augusta.io/worker-profile: quick
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: augusta-worker
+      augusta.io/worker-profile: quick
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: augusta-worker
+        app.kubernetes.io/part-of: augusta
+        augusta.io/worker-profile: quick
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # A worker that connects while there is no leader loses its stream and
+        # exits, so wait until the gateway reports a leader. --max-time 20:
+        # older scheduler images answer /leader only at the elector's next
+        # tick (up to 14s).
+        - name: wait-for-leader
+          image: curlimages/curl:8.11.1
+          command:
+            - sh
+            - -c
+            - |
+              until curl -fsS -o /dev/null --max-time 20 http://cilium-gateway-augusta.augusta.svc.cluster.local/leader; do
+                echo "Waiting for a scheduler leader behind the gateway"
+                sleep 3
+              done
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+      containers:
+        - name: worker
+          image: augusta-worker-quick:local
+          # Loaded into kind with `make kind-load`, never pulled.
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef:
+                name: augusta-worker-config
+            - configMapRef:
+                name: augusta-otel
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: AUGUSTA_WORKER_ID
+              value: $(POD_NAME)
+            - name: OTEL_SERVICE_NAME
+              value: augusta-worker
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: >-
+                service.namespace=augusta,service.version=local,service.instance.id=$(POD_NAME),deployment.environment.name=kind,augusta.worker.profile=quick,k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),k8s.node.name=$(NODE_NAME),k8s.deployment.name=augusta-worker-quick,k8s.container.name=worker
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: augusta-worker-steady
+  namespace: augusta-workers
+  labels:
+    app.kubernetes.io/name: augusta-worker
+    app.kubernetes.io/part-of: augusta
+    augusta.io/worker-profile: steady
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: augusta-worker
+      augusta.io/worker-profile: steady
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: augusta-worker
+        app.kubernetes.io/part-of: augusta
+        augusta.io/worker-profile: steady
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # A worker that connects while there is no leader loses its stream and
+        # exits, so wait until the gateway reports a leader. --max-time 20:
+        # older scheduler images answer /leader only at the elector's next
+        # tick (up to 14s).
+        - name: wait-for-leader
+          image: curlimages/curl:8.11.1
+          command:
+            - sh
+            - -c
+            - |
+              until curl -fsS -o /dev/null --max-time 20 http://cilium-gateway-augusta.augusta.svc.cluster.local/leader; do
+                echo "Waiting for a scheduler leader behind the gateway"
+                sleep 3
+              done
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+      containers:
+        - name: worker
+          image: augusta-worker-steady:local
+          # Loaded into kind with `make kind-load`, never pulled.
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef:
+                name: augusta-worker-config
+            - configMapRef:
+                name: augusta-otel
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: AUGUSTA_WORKER_ID
+              value: $(POD_NAME)
+            - name: OTEL_SERVICE_NAME
+              value: augusta-worker
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: >-
+                service.namespace=augusta,service.version=local,service.instance.id=$(POD_NAME),deployment.environment.name=kind,augusta.worker.profile=steady,k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),k8s.node.name=$(NODE_NAME),k8s.deployment.name=augusta-worker-steady,k8s.container.name=worker
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: augusta-worker-slow
+  namespace: augusta-workers
+  labels:
+    app.kubernetes.io/name: augusta-worker
+    app.kubernetes.io/part-of: augusta
+    augusta.io/worker-profile: slow
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: augusta-worker
+      augusta.io/worker-profile: slow
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: augusta-worker
+        app.kubernetes.io/part-of: augusta
+        augusta.io/worker-profile: slow
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # A worker that connects while there is no leader loses its stream and
+        # exits, so wait until the gateway reports a leader. --max-time 20:
+        # older scheduler images answer /leader only at the elector's next
+        # tick (up to 14s).
+        - name: wait-for-leader
+          image: curlimages/curl:8.11.1
+          command:
+            - sh
+            - -c
+            - |
+              until curl -fsS -o /dev/null --max-time 20 http://cilium-gateway-augusta.augusta.svc.cluster.local/leader; do
+                echo "Waiting for a scheduler leader behind the gateway"
+                sleep 3
+              done
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+      containers:
+        - name: worker
+          image: augusta-worker-slow:local
+          # Loaded into kind with `make kind-load`, never pulled.
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef:
+                name: augusta-worker-config
+            - configMapRef:
+                name: augusta-otel
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: AUGUSTA_WORKER_ID
+              value: $(POD_NAME)
+            - name: OTEL_SERVICE_NAME
+              value: augusta-worker
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: >-
+                service.namespace=augusta,service.version=local,service.instance.id=$(POD_NAME),deployment.environment.name=kind,augusta.worker.profile=slow,k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),k8s.node.name=$(NODE_NAME),k8s.deployment.name=augusta-worker-slow,k8s.container.name=worker
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: augusta-worker-flaky
+  namespace: augusta-workers
+  labels:
+    app.kubernetes.io/name: augusta-worker
+    app.kubernetes.io/part-of: augusta
+    augusta.io/worker-profile: flaky
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: augusta-worker
+      augusta.io/worker-profile: flaky
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: augusta-worker
+        app.kubernetes.io/part-of: augusta
+        augusta.io/worker-profile: flaky
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # A worker that connects while there is no leader loses its stream and
+        # exits, so wait until the gateway reports a leader. --max-time 20:
+        # older scheduler images answer /leader only at the elector's next
+        # tick (up to 14s).
+        - name: wait-for-leader
+          image: curlimages/curl:8.11.1
+          command:
+            - sh
+            - -c
+            - |
+              until curl -fsS -o /dev/null --max-time 20 http://cilium-gateway-augusta.augusta.svc.cluster.local/leader; do
+                echo "Waiting for a scheduler leader behind the gateway"
+                sleep 3
+              done
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+      containers:
+        - name: worker
+          image: augusta-worker-flaky:local
+          # Loaded into kind with `make kind-load`, never pulled.
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef:
+                name: augusta-worker-config
+            - configMapRef:
+                name: augusta-otel
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: AUGUSTA_WORKER_ID
+              value: $(POD_NAME)
+            - name: OTEL_SERVICE_NAME
+              value: augusta-worker
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: >-
+                service.namespace=augusta,service.version=local,service.instance.id=$(POD_NAME),deployment.environment.name=kind,augusta.worker.profile=flaky,k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),k8s.node.name=$(NODE_NAME),k8s.deployment.name=augusta-worker-flaky,k8s.container.name=worker
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: augusta-worker-batch
+  namespace: augusta-workers
+  labels:
+    app.kubernetes.io/name: augusta-worker
+    app.kubernetes.io/part-of: augusta
+    augusta.io/worker-profile: batch
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: augusta-worker
+      augusta.io/worker-profile: batch
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: augusta-worker
+        app.kubernetes.io/part-of: augusta
+        augusta.io/worker-profile: batch
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # A worker that connects while there is no leader loses its stream and
+        # exits, so wait until the gateway reports a leader. --max-time 20:
+        # older scheduler images answer /leader only at the elector's next
+        # tick (up to 14s).
+        - name: wait-for-leader
+          image: curlimages/curl:8.11.1
+          command:
+            - sh
+            - -c
+            - |
+              until curl -fsS -o /dev/null --max-time 20 http://cilium-gateway-augusta.augusta.svc.cluster.local/leader; do
+                echo "Waiting for a scheduler leader behind the gateway"
+                sleep 3
+              done
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+      containers:
+        - name: worker
+          image: augusta-worker-batch:local
+          # Loaded into kind with `make kind-load`, never pulled.
+          imagePullPolicy: Never
+          envFrom:
+            - configMapRef:
+                name: augusta-worker-config
+            - configMapRef:
+                name: augusta-otel
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: AUGUSTA_WORKER_ID
+              value: $(POD_NAME)
+            - name: OTEL_SERVICE_NAME
+              value: augusta-worker
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: >-
+                service.namespace=augusta,service.version=local,service.instance.id=$(POD_NAME),deployment.environment.name=kind,augusta.worker.profile=batch,k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),k8s.node.name=$(NODE_NAME),k8s.deployment.name=augusta-worker-batch,k8s.container.name=worker
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

@@ -1,0 +1,10 @@
+apiVersion: 1
+
+providers:
+  - name: augusta
+    type: file
+    # Lets edits be saved in the UI. They live only in the pod: export the JSON
+    # to dashboards/ to keep them.
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards

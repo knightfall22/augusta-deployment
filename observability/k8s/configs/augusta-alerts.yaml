@@ -1,0 +1,51 @@
+groups:
+  - name: augusta
+    rules:
+      - alert: AugustaNoActiveWorkers
+        expr: sum(scheduler_active_workers) < 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: No workers connected to the scheduler
+
+      - alert: AugustaHighTaskErrorRatio
+        # The demo worker fails 10% of tasks on purpose; tighten for real workloads.
+        expr: |
+          sum(rate(scheduler_result_tasks_total{status="ERROR"}[5m]))
+            / sum(rate(scheduler_result_tasks_total[5m])) > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of tasks are failing"
+
+      - alert: AugustaSchedulingLagHigh
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le) (rate(scheduler_task_scheduling_lag_seconds_bucket[5m]))) > 30
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "P99 dispatch lag is {{ $value | humanizeDuration }}"
+
+      - alert: AugustaTelemetryMissing
+        # Services push metrics through the collector, so there is no `up`
+        # series for them; missing metrics are the signal instead.
+        expr: absent(scheduler_active_workers)
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: No metrics from the scheduler (down, or the collector is broken)
+
+  - name: observability
+    rules:
+      - alert: ObservabilityTargetDown
+        expr: up == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} is down"

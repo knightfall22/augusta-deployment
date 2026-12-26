@@ -1,0 +1,2 @@
+k8s/configs/*.secret
+monitoring_plan.md

@@ -1,0 +1,58 @@
+# Ingress rules for the control plane. Selecting a pod in an ingress rule
+# makes Cilium deny every other ingress to it; egress is left open.
+#
+# Two Cilium identities matter here:
+#   ingress  traffic coming out of the gateway's Envoy to a backend
+#   host     the node itself: kubelet probes and `kubectl port-forward`,
+#            which Cilium allows by default
+#
+# The effect: workers (namespace augusta-workers) can reach the schedulers
+# only through the gateway, and nothing outside the namespace can reach the
+# KMS. Egress stays open, so the pods can reach your MongoDB wherever it is. Watch for drops with:
+#   hubble observe --namespace augusta --verdict DROPPED
+
+# Schedulers: gRPC only from the gateway. The task API from the gateway or
+# from pods in this namespace (e.g. a traffic generator Job).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: augusta-scheduler
+  namespace: augusta
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: augusta-scheduler
+  ingress:
+    - fromEntities:
+        - ingress
+      toPorts:
+        - ports:
+            - port: "50051"
+              protocol: TCP
+            - port: "8080"
+              protocol: TCP
+    - fromEndpoints:
+        - {}
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+---
+# KMS: anyone can mint keys through it, so only this namespace (and
+# port-forward, which arrives as host).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: augusta-kms
+  namespace: augusta
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: augusta-kms
+  ingress:
+    - fromEndpoints:
+        - {}
+      toPorts:
+        - ports:
+            - port: "8029"
+              protocol: TCP

@@ -1,0 +1,56 @@
+# Augusta on the local kind cluster. Resources go to two namespaces, augusta
+# (control plane) and augusta-workers, set in each manifest, so there is no
+# top-level namespace here. Observability lives in its own namespace and is
+# deployed separately from ../observability/k8s (`make deploy` applies both).
+#
+#   kubectl apply -k deployment/k8s
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: augusta
+
+resources:
+  - namespaces.yaml
+  - scheduler/rbac.yaml
+  - scheduler/scheduler.yaml
+  - kms/kms.yaml
+  - gateway/lb-ipam.yaml
+  - gateway/gateway.yaml
+  - policies/control-plane.yaml
+  - workers/workers.yaml
+
+configMapGenerator:
+  - name: augusta-otel
+    namespace: augusta
+    envs:
+      - configs/otel.env
+  - name: augusta-otel
+    namespace: augusta-workers
+    envs:
+      - configs/otel.env
+  - name: augusta-scheduler-config
+    namespace: augusta
+    envs:
+      - configs/scheduler.env
+  - name: augusta-kms-config
+    namespace: augusta
+    envs:
+      - configs/kms.env
+  - name: augusta-worker-config
+    namespace: augusta-workers
+    envs:
+      - configs/worker.env
+  - name: augusta-leader-labeler
+    namespace: augusta
+    files:
+      - leader-labeler.sh=scheduler/leader-labeler.sh
+
+secretGenerator:
+  # Your MongoDB URIs: copy configs/mongo.env.example to configs/mongo.env
+  # (gitignored) first, or kustomize fails with "no such file".
+  - name: augusta-mongo
+    namespace: augusta
+    envs:
+      - configs/mongo.env

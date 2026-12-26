@@ -1,0 +1,82 @@
+# Key management service: issues and revokes the API keys the task API checks.
+# The schedulers don't call it; they read its MongoDB database directly. Its
+# /keys endpoints are unauthenticated, so it is NOT exposed on the gateway:
+# reach it with `kubectl -n augusta port-forward svc/augusta-kms 8029`.
+#
+# The KMS binary doesn't set up OpenTelemetry, so it gets no OTEL_* variables.
+apiVersion: v1
+kind: Service
+metadata:
+  name: augusta-kms
+  namespace: augusta
+  labels:
+    app.kubernetes.io/name: augusta-kms
+spec:
+  selector:
+    app.kubernetes.io/name: augusta-kms
+  ports:
+    - name: http
+      port: 8029
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: augusta-kms
+  namespace: augusta
+  labels:
+    app.kubernetes.io/name: augusta-kms
+    app.kubernetes.io/part-of: augusta
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: augusta-kms
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: augusta-kms
+        app.kubernetes.io/part-of: augusta
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kms
+          image: ghcr.io/knightfall22/augusta-kms:sha-22b545a
+          ports:
+            - name: http
+              containerPort: 8029
+          envFrom:
+            - configMapRef:
+                name: augusta-kms-config
+          env:
+            - name: AUGUSTA_KMS_MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: augusta-mongo
+                  key: AUGUSTA_KMS_MONGO_URI
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

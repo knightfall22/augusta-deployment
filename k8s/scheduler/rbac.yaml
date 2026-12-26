@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: augusta-scheduler
+  namespace: augusta
+---
+# Lets the leader-labeler sidecar set the augusta.io/leader label on its own
+# pod. resourceNames pins it to the StatefulSet's pods: add a name here if you
+# scale past 3 replicas.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: augusta-scheduler-leader-labeler
+  namespace: augusta
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    resourceNames: ["augusta-scheduler-0", "augusta-scheduler-1", "augusta-scheduler-2"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: augusta-scheduler-leader-labeler
+  namespace: augusta
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: augusta-scheduler-leader-labeler
+subjects:
+  - kind: ServiceAccount
+    name: augusta-scheduler
+    namespace: augusta

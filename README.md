@@ -36,6 +36,16 @@ flowchart LR
 - **Observability:** metrics, logs, and traces go through OpenTelemetry to a pre-loaded Grafana dashboard, with alerts sent to Slack.
 - **Realistic load:** five worker types (quick, steady, slow, flaky, batch) exercise retries, long tasks, and batching.
 
+## Delivery and GitOps
+
+The cluster's desired state lives in this repo as Kustomize manifests, separate from the application code:
+
+1. A merge to `main` in [`augusta`](https://github.com/knightfall22/augusta) runs the tests, then publishes scheduler and KMS images to GHCR, tagged with the commit SHA.
+2. A commit here updates the pinned image tag, so every release is traceable and can be rolled back with `git revert`.
+3. `make deploy` applies the change.
+
+Syncing is manual for now. The next step is Argo CD, to apply changes automatically and correct drift.
+
 ## Stack
 
 Kubernetes (kind) · Cilium · Gateway API · Kustomize · OpenTelemetry · Prometheus · Loki · Tempo · Grafana · Alertmanager · MongoDB · Go
